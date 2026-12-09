@@ -927,7 +927,7 @@ fn is_clangd_config_file(path: &RelPath) -> bool {
 /// line verbatim, so every word must be quoted here. Preset names, for
 /// example, come from the project's files and often contain spaces.
 fn shell_command(shell_kind: ShellKind, words: &[&str]) -> Result<String> {
-    Ok(words
+    let command = words
         .iter()
         .map(|word| {
             shell_kind
@@ -936,7 +936,11 @@ fn shell_command(shell_kind: ShellKind, words: &[&str]) -> Result<String> {
                 .with_context(|| format!("can't quote {word:?} for the shell"))
         })
         .collect::<Result<Vec<_>>>()?
-        .join(" "))
+        .join(" ");
+    // PowerShell runs a quoted program path only after its call operator.
+    // Without it the path is a string, which is printed instead of run, or a
+    // syntax error if arguments follow.
+    Ok(shell_kind.prepend_command_prefix(&command).into_owned())
 }
 
 /// Spawns a task through the terminal panel directly, rather than through
@@ -1007,14 +1011,33 @@ fn build_task(
 }
 
 fn run_task(shell_kind: ShellKind, executable: &Path) -> Result<SpawnInTerminal> {
-    let command = shell_command(shell_kind, &[&executable.to_string_lossy()])?;
     let working_dir = executable.parent().unwrap_or(executable).to_path_buf();
+    let task = if cfg!(windows) {
+        direct_run_task(executable, working_dir)
+    } else {
+        let command = shell_command(shell_kind, &[&executable.to_string_lossy()])?;
+        terminal_task("CMake: Run", command, working_dir)
+    };
     Ok(SpawnInTerminal {
         // Replaces a still running instance instead of waiting for it to exit.
         allow_concurrent_runs: true,
         reveal: RevealStrategy::Always,
-        ..terminal_task("CMake: Run", command, working_dir)
+        ..task
     })
+}
+
+/// Makes the program itself the terminal's process instead of running it
+/// through the system shell. On Windows that shell is PowerShell, which
+/// returns as soon as a windowed program has started, so the terminal would
+/// report the program as finished right away and Stop couldn't kill it.
+fn direct_run_task(executable: &Path, working_dir: PathBuf) -> SpawnInTerminal {
+    SpawnInTerminal {
+        // Without a command the terminal starts only the task's shell, which
+        // here is the program.
+        command: None,
+        shell: Shell::Program(executable.to_string_lossy().into_owned()),
+        ..terminal_task("CMake: Run", String::new(), working_dir)
+    }
 }
 
 fn debug_scenario(target: &str, executable: &Path) -> DebugScenario {
@@ -1060,5 +1083,42 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn test_configure_task_calls_quoted_program_in_powershell() {
+        let task = configure_task(
+            ShellKind::Pwsh,
+            r"C:\Program Files\CMake\bin\cmake.exe",
+            "apQualizr2 Debug",
+            PathBuf::from(r"C:\project"),
+        )
+        .unwrap();
+        assert_eq!(
+            task.command.as_deref(),
+            Some(r"&'C:\Program Files\CMake\bin\cmake.exe' --preset 'apQualizr2 Debug'")
+        );
+
+        let task = configure_task(
+            ShellKind::PowerShell,
+            "cmake",
+            "debug",
+            PathBuf::from(r"C:\project"),
+        )
+        .unwrap();
+        assert_eq!(task.command.as_deref(), Some("&cmake --preset debug"));
+    }
+
+    #[test]
+    fn test_direct_run_task_bypasses_shell() {
+        let executable = r"C:\build\My App_artefacts\Debug\My App.exe";
+        let task = direct_run_task(
+            Path::new(executable),
+            PathBuf::from(r"C:\build\My App_artefacts\Debug"),
+        );
+        let prepared =
+            terminal_view::terminal_panel::prepare_task_for_spawn(&task, &task.shell, true);
+        assert_eq!(prepared.command.as_deref(), Some(executable));
+        assert!(prepared.args.is_empty());
     }
 }

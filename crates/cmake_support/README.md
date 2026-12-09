@@ -114,6 +114,10 @@ Zed's terminal pastes a task's command and arguments into the shell command
 line verbatim, so the panel quotes the cmake path and preset name for the
 user's shell first. Preset names often contain spaces, and since they come from
 the project's files, unquoted names could also inject shell commands.
+On Windows that shell is PowerShell, so the command also starts with
+PowerShell's call operator (`&cmake ...`). Without it, a quoted cmake path
+such as `'C:\Program Files\CMake\bin\cmake.exe'` is a string instead of a
+command.
 While configuring, the target selector shows "Configuring...".
 
 ### Targets
@@ -180,7 +184,10 @@ done. Then:
 - **Build** is finished.
 - **Run** starts the program in a "CMake: Run" terminal tab, with the
   program's directory as the working directory. Running again replaces a still
-  running instance.
+  running instance. On Windows the program is the terminal's own process
+  rather than a command run by PowerShell, because PowerShell doesn't wait
+  for windowed programs: the terminal would report them as finished right
+  away and Stop couldn't kill them.
 - **Debug** starts a debug session with Zed's CodeLLDB adapter, like a
   `debug.json` entry with `"request": "launch"`, `"program"` and `"cwd"`.
 
